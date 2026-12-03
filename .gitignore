@@ -20,3 +20,5 @@ backups/
 *.pem
 *.key
 prompt novo.odt
+
+test-results-demo/

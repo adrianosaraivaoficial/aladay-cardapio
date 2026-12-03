@@ -244,6 +244,7 @@ export interface Order {
     statusSent?: string;
   }>;
   createdAt: string;
+  createdAtIso?: string;
   updatedAt: string;
 }
 

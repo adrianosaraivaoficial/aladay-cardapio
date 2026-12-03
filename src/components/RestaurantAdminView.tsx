@@ -3,14 +3,12 @@ import {
   LayoutGrid,
   Utensils,
   MessageSquare,
-  Users,
   BarChart3,
   QrCode,
   RefreshCw,
   CheckCircle2,
   Check,
   X,
-  ArrowRight,
   Plus,
   Edit2,
   Trash2,
@@ -38,6 +36,10 @@ import {
 import QRCode from 'qrcode';
 import { AuthSession, Category, CustomerRecord, DeliveryZone, NormalizedTenantCatalog, OptionGroup, Order, OrderStatus, PixGatewayConfig, Product, RestaurantTenant, UserRole } from '../types';
 import { ViewLoadingFallback } from './ViewLoadingFallback';
+import { MemberShell, memberRoleNames, type MemberNavGroup, type MemberPage } from './members/MemberShell';
+import { MemberOverview, type MemberData } from './members/MemberOverview';
+import { MemberDialog } from './members/MemberDialog';
+import { OrderStatusBadge } from './members/OrderStatusBadge';
 import {
   MenuSpreadsheetModal,
   ParsedRowPreview,
@@ -118,6 +120,18 @@ interface RestaurantAdminViewProps {
   onSimulateEvolutionReconnect: () => void;
   authSession?: AuthSession | null;
   onOpenPublicMenu?: () => void;
+  onHome: () => void;
+  onLogout: () => void;
+  onCrmChanged: () => void;
+  onSwitchAccount: () => void;
+  catalogPublication: React.ReactNode;
+  overview: {
+    orders: MemberData<Order[]>;
+    activeProducts: MemberData<number>;
+    customers: MemberData<number>;
+    now: number;
+  };
+  trialDays?: number;
 }
 
 export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
@@ -142,13 +156,22 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
   onSimulateEvolutionReconnect,
   authSession,
   onOpenPublicMenu,
+  onHome,
+  onLogout,
+  onCrmChanged,
+  onSwitchAccount,
+  catalogPublication,
+  overview,
+  trialDays,
 }) => {
   const isSuperAdmin = authSession?.user?.role === 'SUPER_ADMIN';
   const [publicLinkCopied, setPublicLinkCopied] = useState(false);
   const [crmRefreshVersion, setCrmRefreshVersion] = useState(0);
-  const [activeTab, setActiveTab] = useState<'super_subscriptions' | 'kds' | 'tables' | 'menu' | 'categories' | 'settings' | 'billing' | 'whatsapp' | 'crm' | 'reports' | 'ifood' | 'intelligence'>(() =>
-    authSession?.user?.role === 'SUPER_ADMIN' ? 'super_subscriptions' : 'menu'
+  const isKitchenStaff = authSession?.user?.role === 'KITCHEN_STAFF';
+  const [selectedTab, setActiveTab] = useState<MemberPage>(() =>
+    isSuperAdmin ? 'super_subscriptions' : isKitchenStaff ? 'kds' : 'overview'
   );
+  const activeTab = isKitchenStaff && selectedTab !== 'account' ? 'kds' : selectedTab;
   const [printingOrder, setPrintingOrder] = useState<Order | null>(null);
   const [trackingOrderModal, setTrackingOrderModal] = useState<Order | null>(null);
   const [statusUpdateToast, setStatusUpdateToast] = useState<string | null>(null);
@@ -173,23 +196,22 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
   const importFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // RBAC Role State (Proprietário, Gerente, Cozinha)
-  const [userRole, setUserRole] = useState<UserRole>('owner');
+  const [userRole, setUserRole] = useState<UserRole>(isKitchenStaff ? 'kitchen' : 'owner');
 
   useEffect(() => {
     if (!authSession) return;
     if (authSession.user.role === 'SUPER_ADMIN') {
       setUserRole('owner');
       setActiveTab((prev) =>
-        prev === 'menu' || prev === 'categories' || prev === 'kds' || prev === 'crm'
+        prev === 'overview' || prev === 'storefront' || prev === 'menu' || prev === 'categories' || prev === 'kds' || prev === 'crm'
           ? 'super_subscriptions'
           : prev
       );
     } else if (authSession.user.role === 'KITCHEN_STAFF') {
       setUserRole('kitchen');
-      setActiveTab('kds');
     } else {
       setUserRole('owner');
-      setActiveTab((prev) => (prev === 'super_subscriptions' ? 'menu' : prev));
+      setActiveTab((prev) => (prev === 'super_subscriptions' ? 'overview' : prev));
     }
   }, [authSession]);
 
@@ -668,7 +690,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
   }, []);
 
   const getOrderKdsTimerVisuals = (order: Order) => {
-    const raw = (order.createdAt || '').trim();
+    const raw = (order.createdAtIso || order.createdAt || '').trim();
     let elapsedMinutes: number | null = null;
 
     // 1. Check HH:MM or HH:MM:SS format (e.g., "19:42" or "20:15:30")
@@ -925,7 +947,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
         optionGroups: prodOptionGroups,
       };
       onAddProduct(created);
-      triggerSyncNotice(`Novo prato "${created.name}" cadastrado e já visível no cardápio público!`);
+      triggerSyncNotice(`Novo prato "${created.name}" adicionado ao rascunho do cardápio.`);
     }
 
     setIsProductModalOpen(false);
@@ -1650,127 +1672,58 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
     setIsCategoryModalOpen(false);
   };
 
+  const canUseIntelligence = isSuperAdmin || authSession?.user.role === 'TENANT_OWNER';
+  const navGroups: MemberNavGroup[] = isSuperAdmin ? [
+    { pages: ['super_subscriptions'] },
+    { title: 'Canais', pages: ['whatsapp', 'ifood', 'intelligence'] },
+    { title: 'Gestão', pages: ['reports', 'billing', 'settings'] },
+  ] : isKitchenStaff ? [{ pages: ['kds'] }] : [
+    { pages: ['overview'] },
+    { title: 'Operação', pages: ['kds', 'storefront', 'menu', 'categories', 'tables', 'crm'] },
+    { title: 'Canais e automação', pages: canUseIntelligence ? ['whatsapp', 'ifood', 'intelligence'] : ['whatsapp', 'ifood'] },
+    { title: 'Gestão', pages: ['reports', 'billing', 'settings'] },
+  ];
+
+  const openAddProduct = () => {
+    if (categories.length === 0) {
+      setActiveTab('categories');
+      setIsCategoryModalOpen(true);
+      return;
+    }
+    setActiveTab('menu');
+    handleOpenAddProduct();
+  };
+
   return (
-    <Suspense fallback={<ViewLoadingFallback />}>
-    <div className="bg-slate-50 border border-slate-200 rounded-xl overflow-hidden min-h-[720px] flex flex-col shadow-xs">
-      {/* Top Header: Dedicated Global Console for Super Admin vs Restaurant Profile for Tenants */}
-      {isSuperAdmin ? (
-        <div className="bg-slate-900 text-white border-b border-slate-800 px-6 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-3.5">
-            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-base shadow-sm shrink-0 border border-indigo-400/30">
-              👑
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-sm sm:text-base font-bold text-white tracking-tight">
-                  Central Super Admin · Gestão Global da Plataforma
-                </h1>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 uppercase tracking-wider">
-                  Acesso Total Multi-Tenant
-                </span>
-              </div>
-              <p className="text-xs text-slate-300 mt-0.5">
-                Acompanhamento de assinaturas, relatórios de vendas e configuração completa da aplicação e de qualquer restaurante.
-              </p>
-            </div>
+    <MemberShell page={activeTab} groups={navGroups} tenant={tenant} tenants={allTenants} user={authSession?.user}
+      trialDays={trialDays} onNavigate={setActiveTab} onSelectTenant={onSelectTenant} onHome={onHome} onLogout={onLogout}>
+      <Suspense fallback={<ViewLoadingFallback />}>
+      <div className="member-module member-panel-stack">
+      {activeTab === 'overview' && !isSuperAdmin && !isKitchenStaff && (
+        <MemberOverview name={authSession?.user.name} tenant={tenant} {...overview} onOrders={() => setActiveTab('kds')}
+          onAddProduct={openAddProduct} onCatalog={() => setActiveTab('storefront')} />
+      )}
+      {activeTab === 'account' && authSession && (
+        <section className="member-card member-account-panel" aria-label="Dados da conta">
+          <dl>
+            <div><dt>Nome</dt><dd>{authSession.user.name}</dd></div>
+            <div><dt>E-mail</dt><dd>{authSession.user.email}</dd></div>
+            {authSession.user.phone && <div><dt>Telefone</dt><dd>{authSession.user.phone}</dd></div>}
+            <div><dt>Função</dt><dd>{memberRoleNames[authSession.user.role]}</dd></div>
+          </dl>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="member-button member-button-secondary" onClick={onSwitchAccount}>Trocar de conta</button>
+            <button type="button" className="member-button member-button-secondary" onClick={onLogout}>Sair da conta</button>
           </div>
-
-          {/* Global Restaurant Selector for Super Admin */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-2 bg-slate-800/90 border border-slate-700 rounded-xl px-3 py-1.5 text-xs">
-              <span className="text-slate-400 font-medium whitespace-nowrap">Restaurante em Foco:</span>
-              <select
-                value={tenant.slug}
-                onChange={(e) => {
-                  const found = (allTenants.length > 0 ? allTenants : [tenant]).find((t) => t.slug === e.target.value);
-                  if (found && onSelectTenant) onSelectTenant(found);
-                }}
-                className="bg-slate-900 border border-slate-700 text-white text-xs rounded-lg px-2.5 py-1 font-semibold focus:outline-none focus:border-indigo-500"
-              >
-                {(allTenants.length > 0 ? allTenants : [tenant]).map((t) => (
-                  <option key={t.slug} value={t.slug}>
-                    {t.name} ({t.slug})
-                  </option>
-                ))}
-              </select>
-            </div>
-
+        </section>
+      )}
+      {!isSuperAdmin && !isKitchenStaff && activeTab === 'storefront' && (
+        <div className="member-card member-storefront">
+          <div>
+            <h2 className="text-base font-bold">Link do seu cardápio</h2>
+            <p className="member-muted break-all">{buildPublicMenuUrl(tenant.slug)}</p>
           </div>
-        </div>
-      ) : (
-        <div className="bg-white border-b border-slate-200 px-6 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div
-              className="w-10 h-10 rounded-lg text-white flex items-center justify-center font-bold text-sm shadow-xs shrink-0"
-              style={{ backgroundColor: tenant.primaryColor }}
-            >
-              {tenant.name.slice(0, 2).toUpperCase()}
-            </div>
-            <div>
-              <div className="flex items-center gap-2 text-xs text-slate-500">
-                <span className="font-bold text-slate-900">{tenant.name}</span>
-                <span aria-hidden="true">·</span>
-                <span className="text-blue-700 font-medium">Assinatura Ativa</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 mt-1">
-                <span className="text-[11px] text-slate-500 font-medium">Visualização da Equipe:</span>
-                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setUserRole('owner')}
-                    className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
-                      userRole === 'owner'
-                        ? 'bg-white text-blue-700 shadow-2xs font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    👑 Proprietário (Total)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUserRole('manager')}
-                    className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
-                      userRole === 'manager'
-                        ? 'bg-white text-blue-700 shadow-2xs font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    📋 Gerente
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserRole('kitchen');
-                      setActiveTab('kds');
-                    }}
-                    className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
-                      userRole === 'kitchen'
-                        ? 'bg-white text-blue-700 shadow-2xs font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    🍳 Cozinha (KDS)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserRole('waiter');
-                      setActiveTab('tables');
-                    }}
-                    className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
-                      userRole === 'waiter'
-                        ? 'bg-white text-blue-700 shadow-2xs font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    🧑‍🍳 Garçom (Salão)
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             {/* Botão para Configurar o Horário do Cardápio na Barra Superior */}
             <button
               type="button"
@@ -1787,7 +1740,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                 setIsTopBarHoursModalOpen(true);
               }}
               className="flex items-center gap-2 px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg text-xs cursor-pointer transition-colors shadow-2xs group"
-              title="Clique para configurar o horário do cardápio e status Aberto/Fechado na barra superior"
+              title="Configurar horário e disponibilidade do cardápio"
             >
               <span
                 className={`w-2 h-2 rounded-full ${
@@ -1863,15 +1816,33 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                 }
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className="px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg shadow-xs transition-opacity hover:opacity-90 flex items-center gap-1.5 cursor-pointer"
-              style={{ backgroundColor: tenant.primaryColor }}
+              className="member-button member-button-primary"
             >
-              <span>Ver Cardápio Público</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              Ver cardápio público
             </button>
           </div>
         </div>
       )}
+
+      {!isSuperAdmin && !isKitchenStaff && activeTab === 'settings' && (
+        <div className="member-card member-toolbar">
+          <label htmlFor="member-team-preview" className="font-semibold">Visualização da equipe</label>
+          <select id="member-team-preview" className="member-button member-button-secondary" value={userRole}
+            onChange={event => {
+              const next = event.target.value as UserRole;
+              setUserRole(next);
+              if (next === 'kitchen') setActiveTab('kds');
+              if (next === 'waiter') setActiveTab('tables');
+            }}>
+            <option value="owner">Proprietário</option>
+            <option value="manager">Gerente</option>
+            <option value="kitchen">Cozinha (KDS)</option>
+            <option value="waiter">Garçom (Salão)</option>
+          </select>
+        </div>
+      )}
+
+      {['menu', 'categories', 'storefront'].includes(activeTab) && catalogPublication}
 
       {/* Modal Rápido de Configuração de Horário do Cardápio na Barra Superior */}
       {isTopBarHoursModalOpen && (
@@ -2089,7 +2060,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
       )}
 
       {/* Kitchen Mode Info Banner */}
-      {!isSuperAdmin && userRole === 'kitchen' && (
+      {!isSuperAdmin && !isKitchenStaff && userRole === 'kitchen' && (
         <div className="bg-amber-50 border-b border-amber-200 px-6 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-3 font-medium">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
@@ -2124,230 +2095,8 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
         </div>
       )}
 
-      {/* Tabs navigation */}
-      <div className="bg-white border-b border-slate-200 px-4 sm:px-6 flex gap-4 sm:gap-6 text-xs font-medium overflow-x-auto">
-        {(isSuperAdmin || authSession?.user.role === 'TENANT_OWNER') && (
-          <button type="button" onClick={() => setActiveTab('intelligence')}
-            className={`py-3 border-b-2 flex items-center gap-2 whitespace-nowrap shrink-0 ${activeTab === 'intelligence' ? 'border-blue-600 text-blue-600 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
-            <Zap className="w-4 h-4" /><span>Inteligência</span>
-          </button>
-        )}
-        {isSuperAdmin ? (
-          <>
-            <button
-              onClick={() => setActiveTab('super_subscriptions')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'super_subscriptions'
-                  ? 'border-indigo-600 text-indigo-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>Assinaturas &amp; Restaurantes</span>
-              <span className="bg-indigo-50 text-indigo-700 text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold">
-                {(allTenants.length > 0 ? allTenants : [tenant]).length}
-              </span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('reports')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'reports'
-                  ? 'border-indigo-600 text-indigo-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4 shrink-0" />
-              <span>Relatórios dos Restaurantes</span>
-              <span className="bg-indigo-100 text-indigo-800 text-[9px] px-1.5 py-0.2 rounded font-semibold uppercase tracking-wider">
-                {tenant.name}
-              </span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('settings')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'settings'
-                  ? 'border-indigo-600 text-indigo-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <Settings className="w-4 h-4 shrink-0" />
-              <span>Configurar Restaurante ({tenant.name})</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('whatsapp')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'whatsapp'
-                  ? 'border-indigo-600 text-indigo-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <MessageSquare className="w-4 h-4 shrink-0" />
-              <span>Configurações da Aplicação (Evolution API, n8n &amp; Banco)</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('ifood')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'ifood'
-                  ? 'border-red-600 text-red-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <Bike className="w-4 h-4 shrink-0 text-red-600" />
-              <span>Integração iFood ({tenant.name})</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('billing')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'billing'
-                  ? 'border-indigo-600 text-indigo-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <CreditCard className="w-4 h-4 shrink-0" />
-              <span>Faturamento &amp; Gateway Asaas</span>
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              onClick={() => setActiveTab('menu')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'menu' || activeTab === 'categories'
-                  ? 'border-blue-600 text-blue-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <Utensils className="w-4 h-4 shrink-0" />
-              <span>Cardápio, Produtos &amp; Categorias</span>
-              <span className="bg-blue-50 text-blue-700 text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold">
-                {products.length}
-              </span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('kds')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'kds'
-                  ? 'border-blue-600 text-blue-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <LayoutGrid className="w-4 h-4 shrink-0" />
-              <span>Gestão de Pedidos (KDS)</span>
-              {ordersByStatus.received.length > 0 && (
-                <span className="bg-blue-600 text-white text-[10px] px-1.5 py-0.2 rounded-full font-mono">
-                  {ordersByStatus.received.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              onClick={() => setActiveTab('tables')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'tables'
-                  ? 'border-amber-600 text-amber-700 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <Utensils className="w-4 h-4 shrink-0 text-amber-600" />
-              <span>Mesas &amp; Garçom (Salão)</span>
-              <span className="bg-amber-50 text-amber-800 border border-amber-200 text-[9px] px-1.5 py-0.2 rounded font-bold uppercase tracking-wider">
-                PDV Mesa
-              </span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('ifood')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'ifood'
-                  ? 'border-red-600 text-red-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <Bike className="w-4 h-4 shrink-0 text-red-600" />
-              <span>Integração iFood</span>
-              <span className="bg-red-50 text-red-700 border border-red-200 text-[9px] px-1.5 py-0.2 rounded font-bold uppercase tracking-wider">
-                Hub KDS
-              </span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('settings')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'settings'
-                  ? 'border-blue-600 text-blue-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <Settings className="w-4 h-4 shrink-0" />
-              <span>Configurações &amp; Identidade</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('billing')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'billing'
-                  ? 'border-blue-600 text-blue-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <CreditCard className="w-4 h-4 shrink-0" />
-              <span>Assinatura (Anual R$ 99 / Mensal)</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('whatsapp')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'whatsapp'
-                  ? 'border-blue-600 text-blue-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <MessageSquare className="w-4 h-4 shrink-0" />
-              <span>WhatsApp &amp; Notificações</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('crm')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'crm'
-                  ? 'border-blue-600 text-blue-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <Users className="w-4 h-4 shrink-0" />
-              <span>CRM &amp; Clientes</span>
-              <span className="bg-slate-100 text-slate-700 text-[10px] px-1.5 py-0.5 rounded-full font-mono">
-                {customers.length}
-              </span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('reports')}
-              className={`py-3 border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 ${
-                activeTab === 'reports'
-                  ? 'border-blue-600 text-blue-600 font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4 shrink-0" />
-              <span>Relatórios</span>
-              <span className="bg-blue-100 text-blue-800 text-[9px] px-1.5 py-0.2 rounded font-semibold uppercase tracking-wider">
-                Vendas &amp; Produtos
-              </span>
-            </button>
-          </>
-        )}
-      </div>
-
-      {/* Main Content Body */}
-      <div className="p-6 flex-1 overflow-y-auto">
-        {activeTab === 'intelligence' && (isSuperAdmin || authSession?.user.role === 'TENANT_OWNER') && (
+      <div className="min-w-0">
+        {activeTab === 'intelligence' && canUseIntelligence && (
           <div className="space-y-6">
           <MenuImportView key={tenant.slug} tenant={tenant} authSession={authSession} />
           <AnalyticsView key={`analytics_${tenant.slug}`} tenant={tenant} authSession={authSession} />
@@ -2361,16 +2110,18 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
         {(activeTab === 'menu' || activeTab === 'categories') && (
           <div className="space-y-5">
             {/* Split Screen Container (if toggled) */}
-            <div className={`grid gap-6 ${showLivePreviewSplit ? 'grid-cols-1 xl:grid-cols-12' : 'grid-cols-1'}`}>
+            <div className={`grid gap-6 ${activeTab === 'menu' && showLivePreviewSplit ? 'grid-cols-1 xl:grid-cols-12' : 'grid-cols-1'}`}>
               {/* Left Column: Product Management */}
-              <div className={showLivePreviewSplit ? 'xl:col-span-7 space-y-4' : 'space-y-4'}>
+              <div className={activeTab === 'menu' && showLivePreviewSplit ? 'min-w-0 xl:col-span-7 space-y-4' : 'min-w-0 space-y-4'}>
+                {activeTab === 'menu' && <>
                 {/* Search & Actions Toolbar */}
-                <div className="bg-white border border-slate-200 rounded-lg p-3.5 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
-                  <div className="flex flex-1 flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                    <div className="relative flex-1">
+                <div className="member-card flex flex-col gap-3 p-3.5">
+                  <div className="flex min-w-0 flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <div className="relative min-w-0 flex-1">
                       <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                       <input
                         type="text"
+                        aria-label="Buscar produtos"
                         placeholder="Buscar por prato ou ingrediente..."
                         value={productSearchQuery}
                         onChange={(e) => setProductSearchQuery(e.target.value)}
@@ -2379,6 +2130,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                     </div>
 
                     <select
+                      aria-label="Filtrar por categoria"
                       value={selectedCategoryFilter}
                       onChange={(e) => setSelectedCategoryFilter(e.target.value)}
                       className="bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-lg px-2.5 py-1.5 font-medium"
@@ -2392,7 +2144,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                     </select>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setShowLivePreviewSplit(!showLivePreviewSplit)}
@@ -2437,8 +2189,8 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleOpenAddProduct()}
-                      className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-xs"
+                      onClick={openAddProduct}
+                      className="member-button member-button-primary"
                     >
                       <Plus className="w-4 h-4" />
                       <span>Novo Produto</span>
@@ -2502,6 +2254,10 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                 </div>
 
                 {/* Organized Products Grouped by Category */}
+                {sortedCategories.length === 0 && <p className="member-card member-empty">Crie uma categoria para começar a cadastrar produtos.</p>}
+                {sortedCategories.length > 0 && productSearchQuery.trim() && filteredProducts.length === 0 && (
+                  <p className="member-card member-empty" role="status">Nenhum produto corresponde à busca. Ajuste os termos ou os filtros.</p>
+                )}
                 <div className="space-y-4">
                   {(selectedCategoryFilter === 'all'
                     ? sortedCategories
@@ -2522,7 +2278,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                         {/* Category Section Header */}
                         <div className="px-4 py-3 bg-neutral-900 text-white flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2.5">
-                            <span className="w-6 h-6 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-mono text-xs font-bold flex items-center justify-center">
+                            <span className="w-6 h-6 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono text-xs font-bold flex items-center justify-center">
                               {catIndex + 1}º
                             </span>
                             {editingCategoryId === cat.id ? (
@@ -2736,7 +2492,9 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                   })}
                 </div>
 
-                {/* Unified Categories Overview & Order Card (Integrated into the same tab) */}
+                </>}
+                {activeTab === 'categories' && (
+                /* Unified Categories Overview & Order Card */
                 <div className="bg-white border border-neutral-200 rounded-xl p-5 space-y-4 shadow-2xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-neutral-200">
                     <div>
@@ -2879,10 +2637,11 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                     })}
                   </div>
                 </div>
+                )}
               </div>
 
               {/* Right Column: Split Live Phone Preview (when enabled) */}
-              {showLivePreviewSplit && (
+              {activeTab === 'menu' && showLivePreviewSplit && (
                 <div className="xl:col-span-5 bg-neutral-900 rounded-2xl p-4 shadow-xl border border-neutral-800 flex flex-col items-center">
                   <div className="w-full flex items-center justify-between pb-3 border-b border-neutral-800 text-xs text-neutral-400 mb-3">
                     <div className="flex items-center gap-2">
@@ -3548,7 +3307,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
           <div className="space-y-4">
             {/* Status Update Live Toast */}
             {statusUpdateToast && (
-              <div className="bg-emerald-950 text-white p-3.5 rounded-xl border border-emerald-700 shadow-md flex items-center justify-between text-xs animate-in fade-in">
+              <div role="status" className="bg-emerald-950 text-white p-3.5 rounded-xl border border-emerald-700 shadow-md flex items-center justify-between text-xs animate-in fade-in">
                 <div className="flex items-center gap-2.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
                   <span className="font-medium">{statusUpdateToast}</span>
@@ -3594,7 +3353,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                     </button>
                   )}
                   <span className="text-xs text-neutral-500 font-mono bg-neutral-100 px-2.5 py-1.5 rounded-lg">
-                    {orders.length} pedidos hoje
+                    {orders.length} pedidos no painel
                   </span>
                 </div>
               </div>
@@ -3622,7 +3381,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="member-kds-grid">
               {/* Recebidos */}
               <div className="bg-white border border-neutral-200 rounded-xl p-3 flex flex-col h-[540px] shadow-2xs">
                 <div className="flex items-center justify-between pb-2 border-b border-neutral-200 mb-3">
@@ -3641,6 +3400,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                         key={order.id}
                         className={`border rounded-xl p-3 space-y-2 shadow-2xs transition-colors ${timer.cardBgClass}`}
                       >
+                        <OrderStatusBadge status={order.status} />
                         <div className="flex justify-between items-start gap-1.5">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-xs font-mono font-bold text-neutral-900">
@@ -3818,6 +3578,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                         key={order.id}
                         className={`border rounded-xl p-3 space-y-2 shadow-2xs transition-colors ${timer.cardBgClass}`}
                       >
+                        <OrderStatusBadge status={order.status} />
                         <div className="flex justify-between items-start gap-1.5">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-xs font-mono font-bold text-neutral-900">
@@ -3920,6 +3681,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                         key={order.id}
                         className={`border rounded-xl p-3 space-y-2 shadow-2xs transition-colors ${timer.cardBgClass}`}
                       >
+                        <OrderStatusBadge status={order.status} />
                         <div className="flex justify-between items-start gap-1.5">
                           <span className="text-xs font-mono font-bold text-neutral-900">
                             #{order.orderNumber}
@@ -4049,6 +3811,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                         key={order.id}
                         className={`border rounded-xl p-2.5 text-xs text-neutral-700 space-y-1.5 transition-colors ${timer.cardBgClass}`}
                       >
+                        <OrderStatusBadge status={order.status} />
                         <div className="flex justify-between items-center font-mono gap-1">
                           <span className="font-bold text-neutral-900">#{order.orderNumber}</span>
                           <span
@@ -4540,7 +4303,10 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
         {/* ============================================================== */}
         {activeTab === 'crm' && !isSuperAdmin && (
           <div>
-          <CrmMigrationView key={tenant.slug} tenant={tenant} authSession={authSession} onMigrated={() => setCrmRefreshVersion(version => version + 1)} />
+          <CrmMigrationView key={tenant.slug} tenant={tenant} authSession={authSession} onMigrated={() => {
+            setCrmRefreshVersion(version => version + 1);
+            onCrmChanged();
+          }} />
           <CrmCustomerManagementView
             key={`${tenant.slug}_${crmRefreshVersion}`}
             tenant={tenant}
@@ -4788,24 +4554,11 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
       {/* MODAL: ADD / EDIT PRODUCT                                      */}
       {/* ============================================================== */}
       {isProductModalOpen && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-xl overflow-hidden animate-fadeIn">
-            <div className="p-4 border-b border-neutral-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-neutral-900">
-                {editingProductId ? 'Editar Produto no Cardápio' : 'Cadastrar Novo Produto'}
-              </h3>
-              <button
-                onClick={() => setIsProductModalOpen(false)}
-                className="text-neutral-400 hover:text-neutral-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveProduct} className="p-5 overflow-y-auto space-y-4 flex-1">
+        <MemberDialog title={editingProductId ? 'Editar produto' : 'Cadastrar novo produto'} onDismiss={() => setIsProductModalOpen(false)}>
+            <form onSubmit={handleSaveProduct} className="p-5 space-y-4">
               <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">Nome do Prato / Produto</label>
-                <input
+                <label htmlFor="member-product-name" className="block text-xs font-medium text-neutral-700 mb-1">Nome do Prato / Produto</label>
+                <input id="member-product-name" data-member-initial-focus
                   type="text"
                   required
                   placeholder="Ex: Pizza Quatro Queijos Especial"
@@ -4817,8 +4570,8 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700 mb-1">Categoria</label>
-                  <select
+                  <label htmlFor="member-product-category" className="block text-xs font-medium text-neutral-700 mb-1">Categoria</label>
+                  <select id="member-product-category"
                     value={prodCategory}
                     onChange={(e) => setProdCategory(e.target.value)}
                     className="w-full p-2.5 text-xs border border-neutral-200 rounded-lg text-neutral-900 bg-white"
@@ -4832,8 +4585,8 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700 mb-1">Preço em Reais (R$)</label>
-                  <input
+                  <label htmlFor="member-product-price" className="block text-xs font-medium text-neutral-700 mb-1">Preço em Reais (R$)</label>
+                  <input id="member-product-price"
                     type="text"
                     required
                     placeholder="34.90"
@@ -4845,8 +4598,8 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">Descrição e Ingredientes</label>
-                <textarea
+                <label htmlFor="member-product-description" className="block text-xs font-medium text-neutral-700 mb-1">Descrição e Ingredientes</label>
+                <textarea id="member-product-description"
                   rows={2}
                   required
                   placeholder="Descreva o prato de forma apetitosa..."
@@ -4857,10 +4610,8 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
               </div>
 
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-medium text-neutral-700">
-                    Foto do Prato (Upload do Celular ou Link URL)
-                  </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-neutral-700">Foto do produto</p>
                   <label className="relative inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg transition-colors cursor-pointer overflow-hidden shadow-2xs">
                     <Upload className="w-3.5 h-3.5 shrink-0" />
                     <span>Enviar Foto do Celular</span>
@@ -4898,6 +4649,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
 
                 <input
                   type="text"
+                  aria-label="Link da imagem do produto"
                   placeholder="Ou cole o link https://... da imagem"
                   value={prodImageUrl}
                   onChange={(e) => setProdImageUrl(e.target.value)}
@@ -4937,6 +4689,7 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                     <div className="flex justify-between items-center">
                       <input
                         type="text"
+                        aria-label="Nome do grupo de adicionais"
                         value={grp.name}
                         onChange={(e) => {
                           const updated = [...prodOptionGroups];
@@ -4977,39 +4730,30 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsProductModalOpen(false)}
-                  className="w-1/2 py-2.5 text-xs font-semibold text-neutral-700 bg-neutral-100 hover:bg-neutral-200 rounded-lg transition-colors"
+                  className="member-button member-button-secondary flex-1"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="w-1/2 py-2.5 text-xs font-semibold text-white bg-neutral-900 hover:bg-neutral-800 rounded-lg transition-colors shadow-xs"
+                  className="member-button member-button-primary flex-1"
                 >
                   {editingProductId ? 'Salvar Edição' : 'Cadastrar no Cardápio'}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+        </MemberDialog>
       )}
 
       {/* ============================================================== */}
       {/* MODAL: ADD CATEGORY                                            */}
       {/* ============================================================== */}
       {isCategoryModalOpen && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl max-w-sm w-full p-5 shadow-xl space-y-4 animate-fadeIn">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-neutral-900">Nova Categoria de Pratos</h3>
-              <button onClick={() => setIsCategoryModalOpen(false)} className="text-neutral-400">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateCategorySubmit} className="space-y-3">
+        <MemberDialog title="Nova categoria" onDismiss={() => setIsCategoryModalOpen(false)}>
+            <form onSubmit={handleCreateCategorySubmit} className="p-5 space-y-3">
               <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">Nome da Categoria</label>
-                <input
+                <label htmlFor="member-category-name" className="block text-xs font-medium text-neutral-700 mb-1">Nome da Categoria</label>
+                <input id="member-category-name" data-member-initial-focus
                   type="text"
                   required
                   placeholder="Ex: Sobremesas Artesanais"
@@ -5023,20 +4767,19 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsCategoryModalOpen(false)}
-                  className="w-1/2 py-2 text-xs font-semibold text-neutral-700 bg-neutral-100 hover:bg-neutral-200 rounded-lg"
+                  className="member-button member-button-secondary flex-1"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="w-1/2 py-2 text-xs font-semibold text-white bg-neutral-900 hover:bg-neutral-800 rounded-lg"
+                  className="member-button member-button-primary flex-1"
                 >
                   Criar Categoria
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+        </MemberDialog>
       )}
 
       {/* ============================================================== */}
@@ -5867,7 +5610,8 @@ export const RestaurantAdminView: React.FC<RestaurantAdminViewProps> = ({
           );
         }}
       />
-    </div>
-    </Suspense>
+      </div>
+      </Suspense>
+    </MemberShell>
   );
 };

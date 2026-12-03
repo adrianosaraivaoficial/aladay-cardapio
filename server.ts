@@ -1,3 +1,4 @@
+import { demoContentSecurityPolicy, isDemoPath } from './backend/demoSecurity';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -417,6 +418,11 @@ async function startServer() {
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     if(process.env.NODE_ENV==='production') res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'");
+    if (isDemoPath(req.path) && process.env.NODE_ENV === 'production') {
+      res.setHeader('Content-Security-Policy', demoContentSecurityPolicy);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (process.env.NODE_ENV === 'production' || req.secure) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -1461,6 +1467,7 @@ async function startServer() {
             createdAt: r.created_at
               ? new Date(r.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
               : '19:00',
+            createdAtIso: r.created_at ? new Date(r.created_at).toISOString() : undefined,
             updatedAt: r.updated_at
               ? new Date(r.updated_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
               : '19:00',

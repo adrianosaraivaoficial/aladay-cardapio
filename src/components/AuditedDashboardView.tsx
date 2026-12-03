@@ -103,6 +103,10 @@ export const AuditedDashboardView: React.FC<AuditedDashboardViewProps> = ({
     const pad = (n: number) => String(n).padStart(2, '0');
     const todayKey = `${pad(today.getDate())}/${pad(today.getMonth() + 1)}`;
 
+    if (order.createdAtIso) {
+      const date = new Date(order.createdAtIso);
+      if (!Number.isNaN(date.getTime())) return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}`;
+    }
     if (!raw) return todayKey;
 
     if (raw.toLowerCase().includes('ontem')) {
@@ -616,20 +620,20 @@ export const AuditedDashboardView: React.FC<AuditedDashboardViewProps> = ({
                 <AreaChart data={chartsData.dailySales} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id="salesRevenueGradient" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#2563EB" stopOpacity={0.32} />
-                      <stop offset="95%" stopColor="#2563EB" stopOpacity={0.02} />
+                      <stop offset="5%" stopColor="var(--member-accent, #2563EB)" stopOpacity={0.32} />
+                      <stop offset="95%" stopColor="var(--member-accent, #2563EB)" stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--member-border, #E2E8F0)" />
                   <XAxis
                     dataKey="label"
-                    tick={{ fontSize: 11, fill: '#64748B' }}
-                    axisLine={{ stroke: '#CBD5E1' }}
+                    tick={{ fontSize: 11, fill: 'var(--member-muted, #64748B)' }}
+                    axisLine={{ stroke: 'var(--member-border, #CBD5E1)' }}
                     tickLine={false}
                   />
                   <YAxis
                     tickFormatter={(val) => `R$ ${val}`}
-                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    tick={{ fontSize: 11, fill: 'var(--member-muted, #64748B)' }}
                     axisLine={false}
                     tickLine={false}
                     width={68}
@@ -646,38 +650,38 @@ export const AuditedDashboardView: React.FC<AuditedDashboardViewProps> = ({
                       return `Data: ${item.fullDate} (${item.weekday}) • ${item.ordersCount} pedido(s)`;
                     }}
                     contentStyle={{
-                      backgroundColor: '#0F172A',
-                      borderColor: '#1E293B',
+                      backgroundColor: 'var(--member-surface, #0F172A)',
+                      borderColor: 'var(--member-border, #1E293B)',
                       borderRadius: '10px',
-                      color: '#F8FAFC',
+                      color: 'var(--member-text, #F8FAFC)',
                       fontSize: '12px',
                     }}
-                    itemStyle={{ color: '#F8FAFC' }}
+                    itemStyle={{ color: 'var(--member-text, #F8FAFC)' }}
                   />
                   <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
                   <Area
                     type="monotone"
                     dataKey="revenueReais"
                     name="Vendas (R$)"
-                    stroke="#2563EB"
+                    stroke="var(--member-accent, #2563EB)"
                     strokeWidth={2.5}
                     fillOpacity={1}
                     fill="url(#salesRevenueGradient)"
-                    activeDot={{ r: 5, strokeWidth: 0, fill: '#1D4ED8' }}
+                    activeDot={{ r: 5, strokeWidth: 0, fill: 'var(--member-accent, #1D4ED8)' }}
                   />
                 </AreaChart>
               ) : (
                 <BarChart data={chartsData.dailySales} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--member-border, #E2E8F0)" />
                   <XAxis
                     dataKey="label"
-                    tick={{ fontSize: 11, fill: '#64748B' }}
-                    axisLine={{ stroke: '#CBD5E1' }}
+                    tick={{ fontSize: 11, fill: 'var(--member-muted, #64748B)' }}
+                    axisLine={{ stroke: 'var(--member-border, #CBD5E1)' }}
                     tickLine={false}
                   />
                   <YAxis
                     tickFormatter={(val) => `R$ ${val}`}
-                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    tick={{ fontSize: 11, fill: 'var(--member-muted, #64748B)' }}
                     axisLine={false}
                     tickLine={false}
                     width={68}
@@ -693,16 +697,16 @@ export const AuditedDashboardView: React.FC<AuditedDashboardViewProps> = ({
                       return `Data: ${item.fullDate} (${item.weekday}) • ${item.ordersCount} pedido(s)`;
                     }}
                     contentStyle={{
-                      backgroundColor: '#0F172A',
-                      borderColor: '#1E293B',
+                      backgroundColor: 'var(--member-surface, #0F172A)',
+                      borderColor: 'var(--member-border, #1E293B)',
                       borderRadius: '10px',
-                      color: '#F8FAFC',
+                      color: 'var(--member-text, #F8FAFC)',
                       fontSize: '12px',
                     }}
-                    itemStyle={{ color: '#F8FAFC' }}
+                    itemStyle={{ color: 'var(--member-text, #F8FAFC)' }}
                   />
                   <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
-                  <Bar dataKey="revenueReais" name="Vendas (R$)" fill="#2563EB" radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="revenueReais" name="Vendas (R$)" fill="var(--member-accent, #2563EB)" radius={[6, 6, 0, 0]} />
                 </BarChart>
               )}
             </ResponsiveContainer>
@@ -757,11 +761,11 @@ export const AuditedDashboardView: React.FC<AuditedDashboardViewProps> = ({
                     layout="vertical"
                     margin={{ top: 4, right: 20, left: 8, bottom: 4 }}
                   >
-                    <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="#E2E8F0" />
+                    <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="var(--member-border, #E2E8F0)" />
                     <XAxis
                       type="number"
                       tickFormatter={(val) => (topProductMetric === 'revenue' ? `R$${val}` : `${val}x`)}
-                      tick={{ fontSize: 10, fill: '#64748B' }}
+                      tick={{ fontSize: 10, fill: 'var(--member-muted, #64748B)' }}
                       axisLine={false}
                       tickLine={false}
                     />
@@ -769,7 +773,7 @@ export const AuditedDashboardView: React.FC<AuditedDashboardViewProps> = ({
                       type="category"
                       dataKey="shortName"
                       width={125}
-                      tick={{ fontSize: 11, fill: '#334155', fontWeight: 500 }}
+                      tick={{ fontSize: 11, fill: 'var(--member-text, #334155)', fontWeight: 500 }}
                       axisLine={false}
                       tickLine={false}
                     />
@@ -792,13 +796,13 @@ export const AuditedDashboardView: React.FC<AuditedDashboardViewProps> = ({
                         return item?.name || '';
                       }}
                       contentStyle={{
-                        backgroundColor: '#0F172A',
-                        borderColor: '#1E293B',
+                        backgroundColor: 'var(--member-surface, #0F172A)',
+                        borderColor: 'var(--member-border, #1E293B)',
                         borderRadius: '10px',
-                        color: '#F8FAFC',
+                        color: 'var(--member-text, #F8FAFC)',
                         fontSize: '12px',
                       }}
-                      itemStyle={{ color: '#F8FAFC' }}
+                      itemStyle={{ color: 'var(--member-text, #F8FAFC)' }}
                     />
                     <Bar
                       dataKey={topProductMetric === 'revenue' ? 'revenueReais' : 'quantity'}

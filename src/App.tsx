@@ -1,3 +1,4 @@
+import type { MemberData } from './components/members/MemberOverview';
 import React, { lazy, Suspense, useState } from 'react';
 import {
   INITIAL_CATEGORIES,
@@ -318,6 +319,8 @@ export function sanitizeCatalogData(
   return cleaned;
 }
 
+const emptyMemberCatalog = sanitizeTenantCatalog(null);
+
 /**
  * Converts a NormalizedTenantCatalog back into a compact LegacyTenantCatalog snapshot
  * when needed for backward compatibility or API export.
@@ -400,6 +403,7 @@ function resolvePublicStoreSlugFromLocation(): string | null {
     }
     const reservedPaths = new Set([
       'index.html',
+      'demo',
       'admin',
       'login',
       'auth',
@@ -436,6 +440,7 @@ export default function App() {
 
   const [currentView, setCurrentView] = useState<'home' | 'kickoff' | 'consumer' | 'admin' | 'calculator' | 'diagrams' | 'tracking' | 'whatsapp' | 'auth' | 'terms' | 'privacy' | 'feedback'>(() => {
     if (feedbackToken !== null) return 'feedback';
+    if (new URLSearchParams(window.location.search).get('cadastro') === '1') return 'kickoff';
     const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
     if (pathname === '/terms') return 'terms';
     if (pathname === '/privacy') return 'privacy';
@@ -607,6 +612,10 @@ export default function App() {
     return hydrated;
   });
 
+  const [memberOrders, setMemberOrders] = useState<{ slug: string; userId: string; result: MemberData<Order[]> }>();
+  const [memberCustomerCount, setMemberCustomerCount] = useState<{ slug: string; userId: string; result: MemberData<number> }>();
+  const [memberPublishedProducts, setMemberPublishedProducts] = useState<{ slug: string; result: MemberData<number> }>();
+  const [crmReloadVersion, setCrmReloadVersion] = useState(0);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [catalogSaveState, setCatalogSaveState] = useState('');
   const [catalogSaving, setCatalogSaving] = useState(false);
@@ -619,12 +628,22 @@ export default function App() {
   React.useEffect(() => {
     setCustomers([]);
     if (!authSession || !tenant.slug || authSession.user.role === 'KITCHEN_STAFF') return;
+    const { slug } = tenant;
+    const userId = authSession.user.id;
     let cancelled = false;
-    fetch(`/api/v1/tenants/${encodeURIComponent(tenant.slug)}/customers`, { headers: { Authorization: `Bearer ${authSession.token}` } })
+    fetch(`/api/v1/tenants/${encodeURIComponent(slug)}/customers`, { headers: { Authorization: `Bearer ${authSession.token}` } })
       .then(async response => { if (!response.ok) throw new Error(); return response.json(); })
-      .then(payload => { if (!cancelled) setCustomers(payload.data || []); }).catch(() => {});
+      .then(payload => {
+        if (!Array.isArray(payload.data)) throw new Error('Invalid customer response');
+        if (cancelled) return;
+        setCustomers(payload.data);
+        setMemberCustomerCount({ slug, userId, result: { status: 'ready', data: payload.data.length } });
+      })
+      .catch(() => {
+        if (!cancelled) setMemberCustomerCount({ slug, userId, result: { status: 'error' } });
+      });
     return () => { cancelled = true; };
-  }, [tenant.slug, authSession?.token]);
+  }, [tenant.slug, authSession?.user.id, authSession?.token, crmReloadVersion]);
 
   // Domain-isolated persistence effects to prevent unrelated state changes from serializing the catalog
   React.useEffect(() => {
@@ -912,6 +931,9 @@ export default function App() {
     authSession?.user?.role === 'TENANT_OWNER' ||
     authSession?.user?.role === 'KITCHEN_STAFF';
 
+  const memberTenantSlug = isTenantStaffOrOwner ? authSession?.user.tenantSlug.toLowerCase() : undefined;
+  const isResolvingMemberTenant = currentView === 'admin' && Boolean(memberTenantSlug && tenant.slug.toLowerCase() !== memberTenantSlug);
+
   const trialDaysLeft = tenantVerification.trialDaysLeft;
   const isTrialActiveAndValid = tenantVerification.isTrialActiveAndValid;
   const isTrialExpiredWithoutAsaas = tenantVerification.isTrialExpiredWithoutAsaas;
@@ -1015,19 +1037,23 @@ export default function App() {
 
   // Hidrata dados do restaurante e cardápio do servidor em TODAS as telas (Computador e Celular sempre sincronizados com o PostgreSQL)
   React.useEffect(() => {
-    const slugToLoad = (sharedLojaParam || tenant.slug || '').trim();
+    const adminTenantSlug = currentView === 'admin' ? memberTenantSlug : undefined;
+    const slugToLoad = (adminTenantSlug || sharedLojaParam || tenant.slug || '').trim();
     if (!slugToLoad || slugToLoad.toLowerCase() === 'aladay') return;
 
     let cancelled = false;
-    if(sharedLojaParam) setPublicCatalogState(prev=>prev.slug===slugToLoad && prev.status==='ready'?prev:{slug:slugToLoad,status:'loading'});
+    if (sharedLojaParam || adminTenantSlug) setPublicCatalogState(prev=>prev.slug===slugToLoad && prev.status==='ready'?prev:{slug:slugToLoad,status:'loading'});
     const headers: Record<string, string> = {};
     if (authSession?.token) headers.Authorization = `Bearer ${authSession.token}`;
     fetch(`/api/v1/tenants/${encodeURIComponent(slugToLoad)}/catalog`, { headers })
       .then((res) => { if(!res.ok) throw new Error('catalog_unavailable'); return res.json(); })
       .then((payload) => {
-        if (cancelled || !payload?.data?.tenant) return;
+        if (cancelled) return;
+        if (!payload?.data?.tenant) throw new Error('catalog_unavailable');
         const serverTenant = payload.data.tenant as RestaurantTenant;
-        if (isExcludedPlatformPlaceholderTenant(serverTenant)) return;
+        if (isExcludedPlatformPlaceholderTenant(serverTenant) || serverTenant.slug.toLowerCase() !== slugToLoad.toLowerCase()) {
+          throw new Error('invalid_catalog_tenant');
+        }
 
         const serverCategories = Array.isArray(payload.data.categories) ? payload.data.categories : [];
         const serverProducts = Array.isArray(payload.data.products) ? payload.data.products : [];
@@ -1045,8 +1071,9 @@ export default function App() {
         });
 
         setTenant((prev) => {
-          if (prev.slug.toLowerCase() !== serverTenant.slug.toLowerCase() && !sharedLojaParam) {
-            return prev;
+          if (prev.slug.toLowerCase() !== serverTenant.slug.toLowerCase()) {
+            if (adminTenantSlug) return normalizedSrvTenant;
+            if (!sharedLojaParam) return prev;
           }
           return {
             ...prev,
@@ -1086,18 +1113,27 @@ export default function App() {
 
         hydratedSlugsFromServerRef.current.add(serverTenant.slug);
         setPublicCatalogState({slug:serverTenant.slug,status:'ready'});
+        setMemberPublishedProducts({
+          slug: serverTenant.slug,
+          result: Array.isArray(payload.data.products)
+            ? { status: 'ready', data: serverProducts.filter((product: Product) => product.isAvailable).length }
+            : { status: 'error' },
+        });
       })
       .catch(() => {
-        if(!cancelled) setPublicCatalogState({slug:slugToLoad,status:'error'});
+        if (!cancelled) {
+          setPublicCatalogState({slug:slugToLoad,status:'error'});
+          setMemberPublishedProducts({ slug: slugToLoad, result: { status: 'error' } });
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [sharedLojaParam, currentView, tenant.slug, authSession?.token, catalogReloadVersion]);
+  }, [sharedLojaParam, currentView, tenant.slug, authSession?.user.id, authSession?.token, catalogReloadVersion, memberTenantSlug]);
 
   React.useEffect(() => {
-    if (isSuperAdmin) return;
+    if (isSuperAdmin || isResolvingMemberTenant) return;
     // Nunca redireciona clientes que estão acessando o cardápio digital ou rastreamento de pedido para a home
     if (currentView === 'consumer' || currentView === 'tracking' || Boolean(sharedLojaParam)) {
       return;
@@ -1111,6 +1147,7 @@ export default function App() {
     }
   }, [
     isSuperAdmin,
+    isResolvingMemberTenant,
     currentView,
     sharedLojaParam,
     isTrialExpiredWithoutAsaas,
@@ -1127,6 +1164,14 @@ export default function App() {
     if (targetView === 'consumer' || targetView === 'tracking') {
       setCurrentView(targetView);
       return;
+    }
+
+    if (targetView === 'admin') {
+      setSharedLojaParam(null);
+      if (memberTenantSlug && tenant.slug.toLowerCase() !== memberTenantSlug) {
+        setCurrentView('admin');
+        return;
+      }
     }
 
     const isTargetProtected =
@@ -1181,7 +1226,7 @@ export default function App() {
   );
 
   // Derived current tenant data with memoized O(N) materialization only when the relevant slice changes
-  const currentCatalog = catalogsByTenant[tenant.slug] || defaultNormalizedCatalog;
+  const currentCatalog = catalogsByTenant[tenant.slug] || (currentView === 'admin' ? emptyMemberCatalog : defaultNormalizedCatalog);
 
   const categories = React.useMemo(
     () =>
@@ -1224,6 +1269,10 @@ export default function App() {
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || 'Não foi possível salvar.');
+      setMemberPublishedProducts({
+        slug: tenant.slug,
+        result: { status: 'ready', data: products.filter(product => product.isAvailable).length },
+      });
       setCatalogSaveState('Catálogo publicado com sucesso.');
     } catch (error) { setCatalogSaveState(error instanceof Error ? error.message : 'Falha ao salvar.'); }
     finally { setCatalogSaving(false); }
@@ -1231,25 +1280,34 @@ export default function App() {
 
   // Sincroniza pedidos em tempo real do servidor para o Painel & KDS do restaurante (para que novos pedidos feitos no celular dos clientes apareçam imediatamente no KDS)
   React.useEffect(() => {
-    if (!tenant?.slug) return;
+    const slug = tenant?.slug;
+    if (!slug || !authSession || (memberTenantSlug && memberTenantSlug !== slug.toLowerCase())) return;
     let isMounted = true;
+    let syncing = false;
+
+    const userId = authSession.user.id;
+    const ownsRestaurant = authSession.user.role === 'TENANT_OWNER';
+    const updateOverview = (result: MemberData<Order[]>) => {
+      if (isMounted && ownsRestaurant) setMemberOrders({ slug, userId, result });
+    };
 
     const syncOrdersFromServer = async () => {
+      if (syncing) return;
+      syncing = true;
       try {
         const headers: Record<string, string> = {};
-        if (authSession?.token) {
-          headers['Authorization'] = `Bearer ${authSession.token}`;
-        }
-        const res = await fetch(`/api/v1/tenants/${encodeURIComponent(tenant.slug)}/orders`, {
-          headers,
-        });
-        if (!res.ok) return;
+        if (authSession?.token) headers.Authorization = `Bearer ${authSession.token}`;
+        const res = await fetch(`/api/v1/tenants/${encodeURIComponent(slug)}/orders`, { headers });
+        if (!res.ok) throw new Error('Orders unavailable');
         const json = await res.json();
-        const serverOrders: Order[] = Array.isArray(json?.data) ? json.data : [];
-        if (!isMounted || serverOrders.length === 0) return;
+        if (!Array.isArray(json?.data)) throw new Error('Invalid orders response');
+        const serverOrders: Order[] = json.data;
+        if (!isMounted) return;
+        updateOverview({ status: 'ready', data: serverOrders });
+        if (serverOrders.length === 0) return;
 
         setCatalogsByTenant((prev) => {
-          const existing = prev[tenant.slug] || defaultNormalizedCatalog;
+          const existing = prev[slug] || emptyMemberCatalog;
           let hasChanges = false;
           const nextOrdersById = { ...existing.ordersById };
           const nextOrderIds = [...existing.orderIds];
@@ -1264,7 +1322,8 @@ export default function App() {
             } else if (
               localOrd.status !== srvOrd.status ||
               localOrd.paymentStatus !== srvOrd.paymentStatus ||
-              localOrd.updatedAt !== srvOrd.updatedAt
+              localOrd.updatedAt !== srvOrd.updatedAt ||
+              localOrd.createdAtIso !== srvOrd.createdAtIso
             ) {
               nextOrdersById[srvOrd.id] = {
                 ...localOrd,
@@ -1287,7 +1346,9 @@ export default function App() {
           };
         });
       } catch {
-        // Ignore transient network errors
+        updateOverview({ status: 'error' });
+      } finally {
+        syncing = false;
       }
     };
 
@@ -1297,7 +1358,7 @@ export default function App() {
       isMounted = false;
       clearInterval(pollInterval);
     };
-  }, [tenant.slug, authSession?.token, defaultNormalizedCatalog]);
+  }, [tenant.slug, authSession?.user.id, authSession?.user.role, authSession?.token, memberTenantSlug]);
 
   // Tenant Handlers
   const handleTenantCreated = (newTenant: RestaurantTenant) => {
@@ -1430,6 +1491,8 @@ export default function App() {
       method: 'POST', headers: authSession.token ? { Authorization: `Bearer ${authSession.token}` } : {},
     }).catch(() => {});
     setAuthSession(null);
+    setMemberOrders(undefined);
+    setMemberCustomerCount(undefined);
     try {
       localStorage.removeItem('aladay_auth_session');
       sessionStorage.clear();
@@ -1768,7 +1831,9 @@ export default function App() {
 
   if (feedbackToken !== null) return <Suspense fallback={<ViewLoadingFallback />}><PublicFeedbackView token={feedbackToken} /></Suspense>;
 
-  const showUniversalHeader = () => currentView !== 'home' && !(Boolean(sharedLojaParam) && !authSession && (currentView === 'consumer' || currentView === 'tracking'));
+  const showMemberArea = currentView === 'admin' && !isResolvingMemberTenant && (isSuperAdmin || (!isTrialExpiredWithoutAsaas && hasActiveSubscription));
+  const memberUserId = authSession?.user.id;
+  const showUniversalHeader = () => !showMemberArea && currentView !== 'home' && !(Boolean(sharedLojaParam) && !authSession && (currentView === 'consumer' || currentView === 'tracking'));
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans selection:bg-blue-600 selection:text-white">
@@ -2151,7 +2216,7 @@ export default function App() {
       )}
 
       {/* Main Content Viewport */}
-      <div className={currentView === 'home' ? 'flex-1 w-full' : 'flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6'}>
+      <div className={currentView === 'home' || showMemberArea ? 'flex-1 w-full' : 'flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6'}>
         <Suspense fallback={<ViewLoadingFallback />}>
         {currentView === 'home' && (
           <LandingPageView
@@ -2162,7 +2227,7 @@ export default function App() {
               setKickoffSessionKey(Date.now());
               handleNavigateSafely('kickoff');
             }}
-            onNavigateToDemoMenu={() => handleNavigateSafely('consumer')}
+            onNavigateToDemoMenu={() => window.location.assign('/demo')}
             onNavigateToAdmin={() => handleNavigateSafely('admin')}
             onNavigateToTerms={() => navigateToLegal('terms')}
             onNavigateToPrivacy={() => navigateToLegal('privacy')}
@@ -2293,11 +2358,35 @@ export default function App() {
           />
         )}
 
-        {currentView === 'admin' && (isSuperAdmin || (!isTrialExpiredWithoutAsaas && hasActiveSubscription)) && (
-          <><div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 p-4" role="status">
-            <button type="button" disabled={catalogSaving} onClick={saveCatalog} className="rounded-xl bg-emerald-700 px-4 py-2 font-bold text-white disabled:opacity-50">{catalogSaving ? 'Salvando…' : 'Salvar catálogo'}</button>
-            <span>{catalogSaveState || 'Alterações no catálogo são rascunhos até a confirmação de publicação.'}</span>
-          </div><RestaurantAdminView
+        {isResolvingMemberTenant && (
+          publicCatalogState.slug === memberTenantSlug && publicCatalogState.status === 'error' ? (
+            <div className="mx-auto max-w-xl space-y-3 rounded-xl border border-slate-200 bg-white p-5">
+              <p role="alert">Não foi possível carregar o restaurante vinculado à sua conta.</p>
+              <button type="button" className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white"
+                onClick={() => {
+                  setPublicCatalogState({ slug: memberTenantSlug, status: 'loading' });
+                  setCatalogReloadVersion(version => version + 1);
+                }}>Tentar novamente</button>
+            </div>
+          ) : <ViewLoadingFallback />
+        )}
+        {showMemberArea && (
+          <RestaurantAdminView
+            onHome={() => handleNavigateSafely('home')}
+            onLogout={handleLogout}
+            onCrmChanged={() => setCrmReloadVersion(version => version + 1)}
+            trialDays={isTrialActiveAndValid ? trialDaysLeft : undefined}
+            onSwitchAccount={() => handleNavigateSafely('auth')}
+            catalogPublication={<div className="member-card member-toolbar">
+              <p role="status" className="member-muted">{catalogSaveState || 'Publique as alterações para atualizar o cardápio digital.'}</p>
+              <button type="button" disabled={catalogSaving} onClick={saveCatalog} className="member-button member-button-primary">{catalogSaving ? 'Salvando…' : 'Salvar catálogo'}</button>
+            </div>}
+            overview={{
+              now: verificationClockMs,
+              orders: memberOrders?.slug === tenant.slug && memberOrders.userId === memberUserId ? memberOrders.result : { status: 'loading' },
+              customers: memberCustomerCount?.slug === tenant.slug && memberCustomerCount.userId === memberUserId ? memberCustomerCount.result : { status: 'loading' },
+              activeProducts: memberPublishedProducts?.slug === tenant.slug ? memberPublishedProducts.result : { status: 'loading' },
+            }}
             tenant={tenant}
             orders={orders}
             products={products}
@@ -2322,7 +2411,7 @@ export default function App() {
               setSharedLojaParam(tenant.slug);
               handleNavigateSafely('consumer');
             }}
-          /></>
+          />
         )}
         {currentView === 'whatsapp' && (isSuperAdmin || (!isTrialExpiredWithoutAsaas && hasActiveSubscription)) && (
           <WhatsAppAutomationView
@@ -2455,7 +2544,7 @@ export default function App() {
         </div>
       )}
 
-      {currentView !== 'home' && (
+      {currentView !== 'home' && !showMemberArea && (
         <SiteFooterV2
           onSection={navigateToLandingSection}
           onLogin={() => handleNavigateSafely(authSession ? 'admin' : 'auth')}

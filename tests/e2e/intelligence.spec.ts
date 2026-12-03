@@ -6,7 +6,7 @@ import {once} from 'node:events';
 import pg from 'pg';
 
 const suffix=crypto.randomBytes(5).toString('hex'),slug=`e2e-${suffix}`,other=`e2e-other-${suffix}`;
-const password='e2e-test-owner-password',email=`${slug}@example.invalid`;
+const password='e2e-test-owner-password',email=`${slug}@example.invalid`,kitchenEmail=`kitchen-${slug}@example.invalid`;
 const origin='http://127.0.0.1:32200';
 const legacy=JSON.stringify([{id:'legacy-e2e',name:'Cliente Legado E2E',phone:'11976543210',notes:'Prefere retirada',ordersCount:2,totalSpentCents:2500}],null,2);
 let pool:pg.Pool,child:ChildProcess,session:any,adminSession:any,output='';
@@ -24,6 +24,7 @@ test.beforeAll(async()=>{
   for(const name of [slug,other]) await pool.query("INSERT INTO tenants(id,name,slug,phone,subscription_status,subscription_access_until,tables_count) VALUES($1,$2,$1,$3,'active',NOW()+INTERVAL '90 days',3)",[name,name===slug?tenant.name:'Outro E2E',tenant.phone]);
   const salt=crypto.randomBytes(16).toString('hex'),hash=`scrypt$${salt}$${crypto.scryptSync(password,salt,64).toString('hex')}`;
   await pool.query(`INSERT INTO subscriber_users(id,name,email,password_hash,phone,role,tenant_id,tenant_slug,tenant_name,permissions) VALUES($1,'Owner E2E',$2,$3,$4,'TENANT_OWNER',$5,$5,$6,'["tenant:full_access","kds:manage_orders"]')`,[`owner-${suffix}`,email,hash,tenant.phone,slug,tenant.name]);
+  await pool.query(`INSERT INTO subscriber_users(id,name,email,password_hash,phone,role,tenant_id,tenant_slug,tenant_name,permissions) VALUES($1,'Cozinha E2E',$2,$3,$4,'KITCHEN_STAFF',$5,$5,$6,'["kds:manage_orders"]')`,[`kitchen-${suffix}`,kitchenEmail,hash,tenant.phone,slug,tenant.name]);
   for(const feature of ['menu_import','analytics','upsell','feedback']) await pool.query('INSERT INTO intelligence_features(tenant_slug,feature,released,enabled) VALUES($1,$2,true,true)',[slug,feature]);
   for(const [id,number,total,method,status] of [[analyticsOrderId,811,2450,'Pix','paid_online'],[feedbackOrderId,812,1000,'Dinheiro','pending']]) await pool.query("INSERT INTO orders(id,order_number,tenant_id,tenant_slug,customer_name,customer_phone,subtotal_cents,total_cents,status,payment_method,payment_status) VALUES($1,$2,$3,$3,'Cliente de teste E2E','5511988887777',$4,$4,'delivered',$5,$6)",[id,number,slug,total,method,status]);
   await pool.query("INSERT INTO pix_transactions(txid,order_id,tenant_slug,amount_cents,pix_copia_e_cola,status,paid_at,end_to_end_id) VALUES($1,$2,$3,2450,'e2e-test-static-payload','PAID',NOW(),$4)",[`PIX${suffix}`,analyticsOrderId,slug,`E2ESETTLED${suffix}`]);
@@ -37,18 +38,26 @@ test.beforeAll(async()=>{
   const adminLogin=await fetch(`${origin}/api/v1/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:`admin-${suffix}@example.invalid`,password:'e2e-only-admin-password'})});
   const adminPayload=await adminLogin.json();expect(adminLogin.ok,JSON.stringify(adminPayload)).toBe(true);adminSession=adminPayload;expect(adminSession.user.role).toBe('SUPER_ADMIN');
 });
+test.beforeEach(async () => {
+  // Each scenario authenticates from the same loopback IP against this disposable database.
+  await pool.query('DELETE FROM rate_limits');
+});
 test.afterAll(async()=>{
   if(child&&child.exitCode===null){child.kill('SIGTERM');await once(child,'exit');}
-  if(pool){await pool.query('DELETE FROM auth_sessions WHERE user_id=$1 OR id=$2',[`owner-${suffix}`,adminSession?.claims?.jti||'00000000-0000-0000-0000-000000000000']);await pool.query('DELETE FROM subscriber_users WHERE id=$1',[`owner-${suffix}`]);await pool.query('DELETE FROM pix_transactions WHERE tenant_slug=ANY($1::text[])',[[slug,other]]);await pool.query('DELETE FROM orders WHERE tenant_slug=ANY($1::text[])',[[slug,other]]);await pool.query('DELETE FROM products WHERE tenant_slug=ANY($1::text[])',[[slug,other]]);await pool.query('DELETE FROM categories WHERE tenant_slug=ANY($1::text[])',[[slug,other]]);await pool.query('DELETE FROM tenants WHERE slug=ANY($1::text[])',[[slug,other]]);await pool.end();}
+  if(pool){await pool.query('DELETE FROM auth_sessions WHERE user_id=ANY($1::text[]) OR id=$2',[[`owner-${suffix}`,`kitchen-${suffix}`],adminSession?.claims?.jti||'00000000-0000-0000-0000-000000000000']);await pool.query('DELETE FROM subscriber_users WHERE id=ANY($1::text[])',[[`owner-${suffix}`,`kitchen-${suffix}`]]);await pool.query('DELETE FROM pix_transactions WHERE tenant_slug=ANY($1::text[])',[[slug,other]]);await pool.query('DELETE FROM orders WHERE tenant_slug=ANY($1::text[])',[[slug,other]]);await pool.query('DELETE FROM products WHERE tenant_slug=ANY($1::text[])',[[slug,other]]);await pool.query('DELETE FROM categories WHERE tenant_slug=ANY($1::text[])',[[slug,other]]);await pool.query('DELETE FROM tenants WHERE slug=ANY($1::text[])',[[slug,other]]);await pool.end();}
 });
-async function enterPanel(page:Page){
+async function openMemberArea(page:Page, account={email,password}, cachedRestaurant=tenant){
   await page.route('**/*',route=>{const url=new URL(route.request().url());return ['127.0.0.1','localhost'].includes(url.hostname)||['blob:','data:'].includes(url.protocol)?route.continue():route.abort();});
-  await page.addInitScript(({restaurant,cache})=>{localStorage.setItem('aladay_prod_tenant_v2',JSON.stringify(restaurant));localStorage.setItem('aladay_prod_tenants_list_v2',JSON.stringify([restaurant]));localStorage.setItem('aladay_prod_customers_v2',cache);localStorage.setItem('aladay_cookie_consent_v1','denied');},{restaurant:tenant,cache:legacy});
+  await page.addInitScript(({restaurant,cache})=>{localStorage.setItem('aladay_prod_tenant_v2',JSON.stringify(restaurant));localStorage.setItem('aladay_prod_tenants_list_v2',JSON.stringify([restaurant]));localStorage.setItem('aladay_prod_customers_v2',cache);localStorage.setItem('aladay_cookie_consent_v1','denied');},{restaurant:cachedRestaurant,cache:legacy});
   await page.goto('/');
-  const login=await page.evaluate(async({email,password})=>fetch('/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})}).then(response=>response.status),{email,password});
+  await expect(page.getByRole('heading',{name:/Mais pedidos.*Menos correria/})).toBeVisible();
+  const login=await page.evaluate(async({email,password})=>fetch('/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})}).then(response=>response.status),account);
   expect(login).toBe(200);
   await page.reload();
   await page.getByRole('button',{name:'Meu painel',exact:true}).filter({visible:true}).first().click();
+}
+async function enterPanel(page:Page){
+  await openMemberArea(page);
   await page.getByRole('button',{name:'Inteligência',exact:true}).click();
   await expect(page.getByRole('region',{name:'Inteligência do restaurante'})).toBeVisible();
 }
@@ -56,6 +65,7 @@ async function catalog(){return (await pool.query('SELECT id,name,price_cents FR
 
 test('browser login migrates to HttpOnly cookie and restores the session after reload',async({page})=>{
   await page.goto('/');
+  await expect(page.getByRole('heading',{name:/Mais pedidos.*Menos correria/})).toBeVisible();
   const login=await page.evaluate(async({email,password})=>{
     const response=await fetch('/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
     return {status:response.status,payload:await response.json()};
@@ -75,6 +85,98 @@ test('browser login migrates to HttpOnly cookie and restores the session after r
   expect(denied).toBe(403);
   const logout=await page.evaluate(async()=>fetch('/api/v1/auth/logout',{method:'POST'}).then(response=>response.status));
   expect(logout).toBe(200);
+});
+
+test('member overview uses scoped order data and retains accessible navigation across themes and sizes', async ({page}) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await openMemberArea(page);
+  const navigation = page.getByRole('navigation', {name:'Módulos do painel'});
+  const heading = page.getByRole('heading', {level:1});
+  const metrics = page.getByRole('region', {name:'Indicadores do restaurante'});
+  await expect(heading).toHaveText('Olá, Owner!');
+  await expect(metrics.getByText('R$ 24,50').first()).toBeVisible();
+  await expect(page.getByRole('region',{name:'Pedidos recentes'}).getByText(/#811/)).toBeVisible();
+  await expect(page.getByRole('region',{name:'Pedidos recentes'}).getByText(/#812/)).toBeVisible();
+  const requests = await page.evaluate(async ({slug,other}) => {
+    const mine = await fetch(`/api/v1/tenants/${slug}/orders`).then(response => response.json());
+    const foreign = await fetch(`/api/v1/tenants/${other}/orders`);
+    return {date:mine.data.find((order: {orderNumber:number}) => order.orderNumber === 811)?.createdAtIso, foreign:foreign.status};
+  },{slug,other});
+  expect(requests.date).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  expect(requests.foreign).toBe(403);
+
+  await page.getByRole('button',{name:'Recolher menu'}).click();
+  await expect(page.locator('.member-area')).toHaveAttribute('data-sidebar','collapsed');
+  await page.getByRole('button',{name:'Tema da interface'}).click();
+  await page.getByRole('button',{name:'Escuro',exact:true}).click();
+  await expect(page.locator('.member-area')).toHaveCSS('color-scheme','dark');
+  await page.reload();
+  await page.getByRole('button',{name:'Meu painel',exact:true}).filter({visible:true}).first().click();
+  await expect(page.locator('.member-area')).toHaveAttribute('data-sidebar','collapsed');
+  await expect(page.locator('.member-area')).toHaveCSS('color-scheme','dark');
+  await page.getByRole('button',{name:'Expandir menu'}).click();
+
+  const choosePage = async (label: string, width: number) => {
+    if (width < 1024) await page.getByRole('button',{name:'Abrir navegação'}).click();
+    await navigation.getByRole('button',{name:label,exact:true}).click();
+    await expect(heading).toHaveText(label === 'Visão geral' ? 'Olá, Owner!' : label);
+    await expect(page.getByText('Carregando…',{exact:true})).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth), {message: `${label} deve caber na largura de ${width}px`}).toBeLessThanOrEqual(width);
+  };
+
+  for (const [width,height] of [[1920,1080],[1440,900],[1280,720],[1024,768],[768,1024],[390,844],[360,800]]) {
+    await page.setViewportSize({width,height});
+    for (const label of ['Pedidos','Produtos','Visão geral']) await choosePage(label,width);
+  }
+  const open = page.getByRole('button',{name:'Abrir navegação'});
+  await open.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog',{name:'Navegação da área de membros'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Fechar navegação'})).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(open).toBeFocused();
+
+  for (const label of ['Cardápio digital','Categorias','Mesas e QR Codes','CRM & Clientes','WhatsApp','iFood','Inteligência','Relatórios','Assinatura e pagamentos','Configurações']) {
+    await choosePage(label,360);
+  }
+  await choosePage('Categorias',360);
+  await page.getByRole('button',{name:'Nova Categoria',exact:true}).click();
+  const categoryDialog = page.getByRole('dialog',{name:'Nova categoria'});
+  await expect(categoryDialog.getByLabel('Nome da Categoria')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(categoryDialog).toBeHidden();
+  await page.getByRole('button',{name:'Abrir perfil'}).click();
+  await expect(heading).toHaveText('Minha conta');
+  await expect(page.getByRole('region',{name:'Dados da conta'})).toContainText(email);
+  await page.emulateMedia({colorScheme:'dark'});
+  await page.getByRole('button',{name:'Tema da interface'}).click();
+  await page.getByRole('button',{name:'Sistema',exact:true}).click();
+  await expect(page.locator('.member-area')).toHaveCSS('color-scheme','dark');
+  await page.emulateMedia({colorScheme:'light'});
+  await expect(page.locator('.member-area')).toHaveCSS('color-scheme','light');
+  expect(errors).toEqual([]);
+});
+
+test('member navigation reflects actual kitchen and platform roles', async ({page,browser}) => {
+  await openMemberArea(page,{email:kitchenEmail,password},{...tenant,id:other,slug:other,name:'Outro E2E'});
+  const navigation = page.getByRole('navigation',{name:'Módulos do painel'});
+  await expect(page.getByRole('heading',{name:'Pedidos',exact:true,level:1})).toBeVisible();
+  await expect(navigation.getByRole('button')).toHaveCount(1);
+  await expect(page.locator('.member-restaurant-copy strong')).toHaveText(tenant.name);
+  expect(await page.evaluate(async slug => (await fetch(`/api/v1/tenants/${slug}/customers`)).status,slug)).toBe(403);
+  const adminContext = await browser.newContext();
+  try {
+    const admin = await adminContext.newPage();
+    await openMemberArea(admin,{email:`admin-${suffix}@example.invalid`,password:'e2e-only-admin-password'});
+    await expect(admin.getByRole('heading',{name:'Restaurantes e assinaturas',exact:true,level:1})).toBeVisible();
+    const selector = admin.getByRole('combobox',{name:'Restaurante em foco'});
+    await expect(selector.locator(`option[value="${other}"]`)).toBeAttached();
+    await selector.selectOption(other);
+    await expect(selector).toHaveValue(other);
+  } finally {
+    await adminContext.close();
+  }
 });
 
 test('CSV review requires saved revision and explicit publication confirmation',async({page})=>{
@@ -169,7 +271,7 @@ test('catalog publication refreshes the draft and native cancel prevents catalog
   await importer.getByLabel('Revisei o arquivo original, os candidatos e as diferenças. Confirmo a publicação no catálogo deste restaurante.').check();
   await importer.getByRole('button',{name:'Publicar cardápio revisado',exact:true}).click();
   await expect(importer.getByRole('status').filter({hasText:'Cardápio publicado com sucesso'})).toBeVisible();
-  await page.getByRole('button',{name:/^Cardápio, Produtos & Categorias/}).click();
+  await page.getByRole('button',{name:'Produtos',exact:true}).click();
   await expect(page.getByText('Novo prato sincronizado E2E',{exact:true}).first()).toBeVisible();
   const before=await catalog();const syncRequests:any[]=[];
   page.on('request',request=>{if(request.method()==='POST'&&request.url().endsWith(`/tenants/${slug}/catalog/sync`))syncRequests.push(request.postDataJSON());});
