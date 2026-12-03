@@ -116,7 +116,8 @@ test('fallback without BroadcastChannel refreshes tabs on focus and handles unav
   await blocked.addInitScript(() => { Object.defineProperty(window, 'indexedDB', { get() { throw new Error('blocked'); } }); });
   const page = await blocked.newPage(); await page.goto('/demo');
   await expect(page.getByRole('alert')).toContainText('Armazenamento indisponível');
-  await expect(page.getByRole('button', { name: 'Ver detalhes de Burger da casa', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Reiniciar demonstração' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Ver detalhes de Burger da casa', exact: true })).toHaveCount(0);
   await blocked.close();
 });
 test('commercial CTA leaves simulation and opens existing trial registration', async ({ page }) => {
